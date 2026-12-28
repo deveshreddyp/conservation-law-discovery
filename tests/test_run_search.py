@@ -39,7 +39,7 @@ def test_resume_distinguishes_input_configurations(tmp_path, monkeypatch, capsys
         def iterrows(self):
             yield 0, {"equation": "x * vy - y * vx", "complexity": 7, "loss": 0.1}
 
-    def fake_pysr(X, orbit, seed, niterations, add_r=False):
+    def fake_pysr(X, orbit, seed, niterations, max_size=20, add_r=False):
         calls.append(add_r)
         return Equations()
 
@@ -75,3 +75,60 @@ def test_resume_distinguishes_input_configurations(tmp_path, monkeypatch, capsys
         assert "skip" in run(add_r).lower()
     assert calls == [not existing_has_r]
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("value", ["0", "-2", "1.5"])
+def test_invalid_max_size(monkeypatch, value):
+    monkeypatch.setattr(sys, "argv", ["run_search.py", "--max-size", value])
+    with pytest.raises(SystemExit) as exc:
+        run_search.main()
+    assert exc.value.code == 2
+
+
+def test_max_size_is_saved_and_used_for_resume(tmp_path, monkeypatch):
+    path = tmp_path / "runs.json"
+    legacy = {"dataset": "B", "noise": 0.0, "seed": 0}
+    path.write_text(json.dumps([legacy]))
+    calls = []
+
+    class Equations:
+        def iterrows(self):
+            yield 0, {"equation": "x * vy - y * vx", "complexity": 7, "loss": 0.1}
+
+    def fake_pysr(X, orbit, seed, niterations, max_size, add_r=False):
+        calls.append(max_size)
+        return Equations()
+
+    monkeypatch.setattr(run_search, "run_pysr", fake_pysr)
+    monkeypatch.setattr(run_search, "make",
+                        lambda dataset, noise, seed: simulate(5, 8, noise, seed))
+    monkeypatch.setattr(run_search, "classify", lambda equation: "angular momentum")
+
+    def run(*size_args):
+        monkeypatch.setattr(sys, "argv", [
+            "run_search.py", "--datasets", "B", "--noise", "0",
+            "--stability-seeds", "--out", str(path), *size_args,
+        ])
+        run_search.main()
+
+    before = path.read_bytes()
+    run()
+    run("--max-size", "20")
+    assert calls == []
+    assert path.read_bytes() == before
+
+    run("--max-size", "32")
+    saved = json.loads(path.read_text())
+    assert calls == [32]
+    assert saved[0] == legacy
+    assert saved[1]["max_size"] == 32
+    before = path.read_bytes()
+    run("--max-size", "32")
+    assert calls == [32]
+    assert path.read_bytes() == before
+
+    # A new result file persists the default too, even without an explicit flag.
+    path.unlink()
+    run()
+    assert calls == [32, 20]
+    assert json.loads(path.read_text())[0]["max_size"] == 20

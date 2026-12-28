@@ -30,6 +30,7 @@ from conslaw.simulate import FOUR_PI2, simulate, true_invariants  # noqa: E402
 from conslaw.symbolic import classify, dimension_check, to_sympy  # noqa: E402
 
 N_ORBITS, SAMPLES = 40, 60
+DEFAULT_MAX_SIZE = 20
 
 
 def fixed_L_orbits(noise, seed, n=N_ORBITS, L0=8.0):
@@ -72,7 +73,7 @@ def make(dataset, noise, seed):
     raise ValueError(f"unknown dataset {dataset!r}: expected 'A' or 'B'")
 
 
-def run_pysr(X, orbit, seed, niterations, max_size=20, add_r=False):
+def run_pysr(X, orbit, seed, niterations, max_size=DEFAULT_MAX_SIZE, add_r=False):
     from pysr import PySRRegressor
     names = ["x", "y", "vx", "vy", "mu"]
     if add_r:  # hand the search the distance r = sqrt(x^2 + y^2) as a ready-made input
@@ -95,6 +96,13 @@ def evaluate_expr(expr, splits):
     for name, (X, orbit) in splits.items():
         out[name] = drift_ratio(fn, X, orbit)
     return out
+
+
+def positive_size(value):
+    size = int(value)
+    if size < 1:
+        raise argparse.ArgumentTypeError("max size must be positive")
+    return size
 
 
 def main():
@@ -129,6 +137,8 @@ def main():
                     help="random seeds for the stability runs; pass with no values to skip them (default: 0 1 2)")
     ap.add_argument("--niterations", type=int, default=60,
                     help="PySR iterations per search (default: 60)")
+    ap.add_argument("--max-size", type=positive_size, default=DEFAULT_MAX_SIZE,
+                    help="maximum expression size in nodes (default: %(default)s)")
     ap.add_argument("--add-r", action="store_true", help="also give the search r = sqrt(x^2 + y^2) as an input")
     ap.add_argument("--out", default=str(ROOT / "results/runs.json"),
                     help="path of the JSON results file; existing results are kept and finished jobs skipped (default: results/runs.json)")
@@ -140,11 +150,13 @@ def main():
     results = json.loads(Path(args.out).read_text()) if Path(args.out).exists() else []
     raw_inputs = "x y vx vy mu"
     inputs = raw_inputs + (" r" if args.add_r else "")
-    # The original stored runs predate the inputs field and used raw coordinates.
-    done = {(r["dataset"], r["noise"], r["seed"], r.get("inputs", raw_inputs)) for r in results}
+    # Older stored runs used raw coordinates (before inputs was added) and max_size=20.
+    done = {(r["dataset"], r["noise"], r["seed"], r.get("inputs", raw_inputs),
+             r.get("max_size", DEFAULT_MAX_SIZE)) for r in results}
     for dataset, noise, seed in jobs:
-        if (dataset, noise, seed, inputs) in done:
-            print(f"[{dataset} noise={noise} seed={seed}] skipped (already completed; inputs={inputs})",
+        if (dataset, noise, seed, inputs, args.max_size) in done:
+            print(f"[{dataset} noise={noise} seed={seed}] skipped "
+                  f"(already completed; inputs={inputs}, max_size={args.max_size})",
                   flush=True)
             continue
         data = make(dataset, noise, seed)
@@ -157,7 +169,7 @@ def main():
                   "new_orbits": (held.X, held.orbit), "new_orbits_noise_free": (clean_new.X, clean_new.orbit)}
 
         t0 = time.time()
-        eqs = run_pysr(Xfit, ofit, seed, args.niterations, add_r=args.add_r)
+        eqs = run_pysr(Xfit, ofit, seed, args.niterations, max_size=args.max_size, add_r=args.add_r)
         secs = time.time() - t0
         cands = []
         for _, row in eqs.iterrows():
@@ -172,6 +184,7 @@ def main():
         truth = {name: {k: drift_ratio(lambda X, n=name: true_invariants(X)[n], Xs, o)
                         for k, (Xs, o) in splits.items()} for name in ["energy", "angular_momentum"]}
         rec = {"dataset": dataset, "noise": noise, "seed": seed, "inputs": inputs,
+               "max_size": args.max_size,
                "seconds": secs, "candidates": cands,
                "polynomial": {"expression": poly.describe(), **{f"rho_{k}": v for k, v in poly_scores.items()}},
                "true_invariants": truth}
